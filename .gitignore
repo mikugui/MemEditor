@@ -1,0 +1,10 @@
+# 本地私有文件（不要上传到 GitHub）
+build_marker.txt
+settings.ini
+profiles/
+
+# 构建 / 临时文件
+*.g.cs
+bin/
+obj/
+*.user
