@@ -1006,8 +1006,8 @@ namespace MemEditor
             procPanel.Name = "procPanel";
 
             procPanelHint = new Label();
-            procPanelHint.Text = Lang.T("选择要修改的游戏（刷新列表或选择 exe）");
-            Reg(procPanelHint, "选择要修改的游戏（刷新列表或选择 exe）");
+            procPanelHint.Text = Lang.T("选择要修改的游戏（刷新，或拖入 exe / 文件夹）");
+            Reg(procPanelHint, "选择要修改的游戏（刷新，或拖入 exe / 文件夹）");
             procPanelHint.AutoSize = false;
             procPanelHint.TextAlign = ContentAlignment.MiddleLeft;
             procPanelHint.ForeColor = SubText;
@@ -1073,9 +1073,9 @@ namespace MemEditor
             chkWindowed.Name = "chkWindowed";
             procPanel.Controls.Add(chkWindowed);
 
+            EnableFileDrop(procPanel);
             contentHost.Controls.Add(procPanel);
             procPanel.BringToFront();
-            this.Deactivate += delegate { CloseProcPanel(); };
         }
 
         private void SyncProcList()

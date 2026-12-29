@@ -458,6 +458,27 @@ namespace MemEditor
             Add("确定后立即生效，并记住选择", "確定後すぐに反映され、選択を記憶します", "Applies after OK and is remembered");
             Add("是", "はい", "Yes");
             Add("否", "いいえ", "No");
+            // ---------- 拖入文件夹识别主程序 / 通用 exe 名找存档兜底 ----------
+            Add("选择要修改的游戏（刷新，或拖入 exe / 文件夹）", "変更するゲームを選択（更新、または exe / フォルダーをドロップ）", "Choose a game to edit (Refresh, or drop an exe / folder)");
+            Add("选择要修改的游戏（刷新列表或选择 exe）", "変更するゲームを選択（更新または exe 選択）", "Choose a game to edit (Refresh or pick exe)");
+            Add("请拖入游戏所在的文件夹，不要拖入整个磁盘。", "ゲームのフォルダーをドロップしてください（ドライブ全体は不可）。", "Drop the folder that contains the game, not a whole drive.");
+            Add("这个文件夹里没有发现正在运行的进程，也没有找到可以启动的游戏程序：\r\n{0}\r\n\r\n请先启动游戏再拖文件夹，或者直接把游戏的 exe 文件拖进来。",
+                "このフォルダーに実行中のプロセスも、起動できるゲームプログラムも見つかりませんでした：\r\n{0}\r\n\r\n先にゲームを起動してからフォルダーをドロップするか、ゲームの exe を直接ドロップしてください。",
+                "No running process and no launchable game program were found in this folder:\r\n{0}\r\n\r\nStart the game first and drop the folder again, or drop the game's exe file directly.");
+            Add("选择游戏主程序", "ゲームのメインプログラムを選択", "Choose the game's main program");
+            Add("已自动识别到游戏主程序：\r\n{0}\r\n\r\n现在启动它并自动附加吗？", "ゲームのメインプログラムを自動で見つけました：\r\n{0}\r\n\r\n今すぐ起動して自動で接続しますか？", "Detected the game's main program:\r\n{0}\r\n\r\nLaunch it now and attach automatically?");
+            Add("手动输入游戏名", "ゲーム名を手入力", "Type game name");
+            Add("输入游戏名（例如 Hollow Knight），会按这个名字重新找存档。", "ゲーム名を入力してください（例：Hollow Knight）。その名前でセーブ場所を再検索します。", "Enter the game name (e.g. Hollow Knight); saves will be searched by this name.");
+            Add("名字太普通，自动猜不到游戏名。\r\n请点下面「手动输入游戏名」，输入游戏名后再找。",
+                "名前が一般的すぎてゲーム名を自動で判別できません。\r\n下の「ゲーム名を手入力」を押してゲーム名を入力してから検索してください。",
+                "The name is too generic to guess the game name.\r\nClick “Type game name” below, enter the game name, and search again.");
+            Add("正在按《{0}》查找，请稍等几秒…", "「{0}」で検索中です。数秒お待ちください…", "Searching for “{0}”, please wait a few seconds…");
+            Add("还没选定游戏：点「选择游戏程序」选 exe，或点「手动输入游戏名」直接找。",
+                "ゲームが未選択です：下の「ゲームを選択」で exe を選ぶか、「ゲーム名を手入力」で直接検索してください。",
+                "No game chosen yet: click “Choose game” to pick an exe, or “Type game name” to search directly.");
+            // ---------- 百度网盘 / GitHub 链接联网同步 ----------
+            Add("百度网盘", "百度網盤", "Baidu Netdisk");
+            Add("点击打开百度网盘（提取码：{0}）", "百度網盤を開く（抽出コード：{0}）", "Open Baidu Netdisk (code: {0})");
         }
     }
 }

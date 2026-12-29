@@ -22,12 +22,204 @@ namespace MemEditor
         public const string ReleasesUrl = RepoUrl + "/releases/latest";
         public const string IssuesUrl = RepoUrl + "/issues";
         public const string StarUrl = RepoUrl;
-        public const string BaiduUrl = "https://pan.baidu.com/s/15Y6jzbNYhfWJleqPcrUHUw?pwd=a4db";
-        public const string BaiduCode = "a4db";
-        // 「分享软件」按钮点击后复制到剪贴板的内容：百度网盘放前面，GitHub 放后面。
-        public const string ShareUrl =
-            "百度网盘：" + BaiduUrl + " 提取码：" + BaiduCode + "\r\n" +
-            "GitHub：" + ReleasesUrl;
+        public const string DefaultBaiduUrl = "https://pan.baidu.com/s/1nSBbC6zhqRtfY3cbouL0hg?pwd=7pb1";
+        public const string DefaultBaiduCode = "7pb1";
+
+        // 从 GitHub 的 update.json 同步过来的最新下载链接；取不到时回退到上面内置的默认链接
+        private static readonly object LinkGate = new object();
+        private static string remoteBaiduUrl = "";
+        private static string remoteBaiduCode = "";
+        private static string remoteReleaseUrl = "";
+
+        public static string BaiduUrl
+        {
+            get { lock (LinkGate) return remoteBaiduUrl.Length > 0 ? remoteBaiduUrl : DefaultBaiduUrl; }
+        }
+        public static string BaiduCode
+        {
+            get { lock (LinkGate) return remoteBaiduCode.Length > 0 ? remoteBaiduCode : DefaultBaiduCode; }
+        }
+        public static string CurrentReleaseUrl
+        {
+            get { lock (LinkGate) return remoteReleaseUrl.Length > 0 ? remoteReleaseUrl : ReleasesUrl; }
+        }
+        // 「分享软件」按钮点击后复制到剪贴板的内容：百度网盘放前面，GitHub 放后面（都跟随 update.json 同步）。
+        public static string ShareUrl
+        {
+            get
+            {
+                lock (LinkGate)
+                {
+                    string bu = remoteBaiduUrl.Length > 0 ? remoteBaiduUrl : DefaultBaiduUrl;
+                    string bc = remoteBaiduCode.Length > 0 ? remoteBaiduCode : DefaultBaiduCode;
+                    string ru = remoteReleaseUrl.Length > 0 ? remoteReleaseUrl : ReleasesUrl;
+                    return "百度网盘：" + bu + " 提取码：" + bc + "\r\n" + "GitHub：" + ru;
+                }
+            }
+        }
+
+        public static bool IsAllowedBaiduUrl(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return false;
+            url = url.Trim();
+            if (url.Length < 24 || url.Length > 300) return false;
+            if (url.IndexOfAny(new char[] { '\r', '\n', ' ', '\t', '"', '\'' }) >= 0) return false;
+            return url.StartsWith("https://pan.baidu.com/", StringComparison.OrdinalIgnoreCase)
+                || url.StartsWith("http://pan.baidu.com/", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsAllowedBaiduCode(string code)
+        {
+            if (string.IsNullOrEmpty(code)) return false;
+            code = code.Trim();
+            if (code.Length < 1 || code.Length > 16) return false;
+            for (int i = 0; i < code.Length; i++)
+            {
+                char c = code[i];
+                bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+                if (!ok) return false;
+            }
+            return true;
+        }
+
+        public static string ExtractBaiduCode(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return "";
+            try
+            {
+                int q = url.IndexOf('?');
+                if (q < 0) return "";
+                string[] parts = url.Substring(q + 1).Split('&');
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    int eq = parts[i].IndexOf('=');
+                    if (eq <= 0) continue;
+                    string k = parts[i].Substring(0, eq);
+                    if (!string.Equals(k, "pwd", StringComparison.OrdinalIgnoreCase)) continue;
+                    string v = parts[i].Substring(eq + 1).Trim();
+                    if (IsAllowedBaiduCode(v)) return v;
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        public static bool IsAllowedReleaseUrl(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return false;
+            // 只允许打开本仓库的 GitHub 页面，避免 update.json 被填成外部链接
+            if (url.Equals(RepoUrl, StringComparison.OrdinalIgnoreCase)) return true;
+            if (url.StartsWith(RepoUrl + "/", StringComparison.OrdinalIgnoreCase)) return true;
+            // 允许本地更新检查测试时使用 127.0.0.1 地址
+            string overrideUrl = null;
+            try { overrideUrl = Environment.GetEnvironmentVariable("MEMEDITOR_UPDATE_FEED"); } catch { }
+            if (!string.IsNullOrEmpty(overrideUrl) && url.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        private static string CacheLocalPath()
+        {
+            try
+            {
+                string dir = AppDomain.CurrentDomain.BaseDirectory;
+                if (string.IsNullOrEmpty(dir)) return null;
+                return Path.Combine(dir, "links.ini");
+            }
+            catch { return null; }
+        }
+
+        private static string CacheFallbackPath()
+        {
+            try
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MemEditor");
+                return Path.Combine(dir, "links.ini");
+            }
+            catch { return null; }
+        }
+
+        public static void LoadCachedLinks()
+        {
+            try
+            {
+                string p = CacheLocalPath();
+                if (p == null || !File.Exists(p)) p = CacheFallbackPath();
+                if (p == null || !File.Exists(p)) return;
+                string[] lines = File.ReadAllLines(p, Encoding.UTF8);
+                string bu = "", bc = "", ru = "";
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string ln = lines[i].Trim();
+                    int eq = ln.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string k = ln.Substring(0, eq).Trim().ToLowerInvariant();
+                    string v = ln.Substring(eq + 1).Trim();
+                    if (k == "baiduurl") bu = v;
+                    else if (k == "baiducode") bc = v;
+                    else if (k == "releaseurl") ru = v;
+                }
+                ApplyRemoteLinksCore(bu, bc, ru, false);
+            }
+            catch { }
+        }
+
+        private static void SaveCachedLinks()
+        {
+            string bu, bc, ru;
+            lock (LinkGate) { bu = remoteBaiduUrl; bc = remoteBaiduCode; ru = remoteReleaseUrl; }
+            string text = "baiduUrl=" + bu + "\r\nbaiduCode=" + bc + "\r\nreleaseUrl=" + ru + "\r\n";
+            string p = CacheLocalPath();
+            if (p != null)
+            {
+                try { File.WriteAllText(p, text, new UTF8Encoding(false)); return; }
+                catch { }
+            }
+            try
+            {
+                string fb = CacheFallbackPath();
+                if (fb == null) return;
+                Directory.CreateDirectory(Path.GetDirectoryName(fb));
+                File.WriteAllText(fb, text, new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        /// <summary>用从 update.json 读到的最新链接刷新软件内链接，并缓存到本地 links.ini</summary>
+        public static void ApplyRemoteLinks(string baiduUrl, string baiduCode, string releaseUrl)
+        {
+            ApplyRemoteLinksCore(baiduUrl, baiduCode, releaseUrl, true);
+        }
+
+        private static void ApplyRemoteLinksCore(string baiduUrl, string baiduCode, string releaseUrl, bool persist)
+        {
+            bool changed = false;
+            lock (LinkGate)
+            {
+                if (!string.IsNullOrEmpty(baiduUrl) && IsAllowedBaiduUrl(baiduUrl))
+                {
+                    string bu = baiduUrl.Trim();
+                    string bc = IsAllowedBaiduCode(baiduCode) ? baiduCode.Trim() : ExtractBaiduCode(bu);
+                    if (bc.Length == 0) bc = DefaultBaiduCode;
+                    if (!string.Equals(bu, remoteBaiduUrl, StringComparison.OrdinalIgnoreCase) || !string.Equals(bc, remoteBaiduCode, StringComparison.OrdinalIgnoreCase))
+                    {
+                        remoteBaiduUrl = bu;
+                        remoteBaiduCode = bc;
+                        changed = true;
+                    }
+                }
+                if (!string.IsNullOrEmpty(releaseUrl) && IsAllowedReleaseUrl(releaseUrl))
+                {
+                    string ru = releaseUrl.Trim();
+                    if (ru.Equals(ReleasesUrl, StringComparison.OrdinalIgnoreCase)) ru = ""; // 和默认一致就不必单独缓存
+                    if (!string.Equals(ru, remoteReleaseUrl, StringComparison.OrdinalIgnoreCase))
+                    {
+                        remoteReleaseUrl = ru;
+                        changed = true;
+                    }
+                }
+            }
+            if (changed && persist) SaveCachedLinks();
+        }
 
         public static readonly string[] UpdateManifestUrls = new string[]
         {
@@ -43,6 +235,8 @@ namespace MemEditor
         public bool Force;
         public string Notes = "";
         public string ReleaseUrl = AppInfo.ReleasesUrl;
+        public string BaiduUrl = "";
+        public string BaiduCode = "";
     }
 
     public static class VersionCompare
@@ -161,7 +355,12 @@ namespace MemEditor
                 string json = Download(urls[i]);
                 if (string.IsNullOrEmpty(json)) continue;
                 UpdateInfo info = Parse(json);
-                if (info != null) return info;
+                if (info != null)
+                {
+                    // 不管版本是否更新，只要成功读到 update.json 就同步最新下载链接
+                    try { AppInfo.ApplyRemoteLinks(info.BaiduUrl, info.BaiduCode, info.ReleaseUrl); } catch { }
+                    return info;
+                }
             }
             return null;
         }
@@ -214,24 +413,20 @@ namespace MemEditor
                 info.Force = (fs == "true" || fs == "1" || fs == "yes");
                 info.Notes = Str(d, "notes").Replace("\r\n", "\n").Replace("\r", "\n");
                 string rel = Str(d, "releaseUrl").Trim();
-                if (!IsAllowedReleaseUrl(rel)) rel = AppInfo.ReleasesUrl;
+                if (!AppInfo.IsAllowedReleaseUrl(rel)) rel = AppInfo.ReleasesUrl;
                 info.ReleaseUrl = rel;
+                // 可选：同步百度网盘下载链接和提取码（不填或格式不对时沿用内置 / 上次缓存的链接）
+                string bu = Str(d, "baiduUrl").Trim();
+                if (AppInfo.IsAllowedBaiduUrl(bu))
+                {
+                    info.BaiduUrl = bu;
+                    string bc = Str(d, "baiduCode").Trim();
+                    if (!AppInfo.IsAllowedBaiduCode(bc)) bc = AppInfo.ExtractBaiduCode(bu);
+                    info.BaiduCode = bc;
+                }
                 return info;
             }
             catch { return null; }
-        }
-
-        private static bool IsAllowedReleaseUrl(string url)
-        {
-            if (string.IsNullOrEmpty(url)) return false;
-            // 只允许打开本仓库的 GitHub 页面，避免 update.json 被填成外部链接
-            if (url.Equals(AppInfo.RepoUrl, StringComparison.OrdinalIgnoreCase)) return true;
-            if (url.StartsWith(AppInfo.RepoUrl + "/", StringComparison.OrdinalIgnoreCase)) return true;
-            // 允许本地更新检查测试时使用 127.0.0.1 地址
-            string overrideUrl = null;
-            try { overrideUrl = Environment.GetEnvironmentVariable("MEMEDITOR_UPDATE_FEED"); } catch { }
-            if (!string.IsNullOrEmpty(overrideUrl) && url.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase)) return true;
-            return false;
         }
 
         public static bool OpenUrl(string url)
@@ -294,7 +489,7 @@ namespace MemEditor
             MarkSlot3.Touch();
             SoftDialog f = new SoftDialog();
             f.Text = Lang.T("关于 MemEditor");
-            f.ClientSize = new Size(620, 544);
+            f.ClientSize = new Size(620, 574);
 
             SoftDialogHeader header = new SoftDialogHeader();
             header.Title = Lang.T("关于 MemEditor");
@@ -309,7 +504,7 @@ namespace MemEditor
             card.Shadow = false;
             card.Fill = Color.White;
             card.Border = Ui.CardBorder;
-            card.Bounds = new Rectangle(20, 76, 580, 380);
+            card.Bounds = new Rectangle(20, 76, 580, 410);
             card.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             f.Controls.Add(card);
 
@@ -328,15 +523,19 @@ namespace MemEditor
             line.Size = new Size(532, 1);
             card.Controls.Add(line);
 
-            // ---------- GitHub 链接 ----------
+            // ---------- GitHub 链接 / 百度网盘下载 ----------
             card.Controls.Add(MakeLabel(Lang.T("GitHub 仓库"), 28, 102, 110, 24, 9.5F, FontStyle.Bold, TextColor, ContentAlignment.MiddleLeft));
             card.Controls.Add(MakeLink("github.com/" + AppInfo.GitHubUser + "/" + AppInfo.RepoName, 140, 100, 416, AppInfo.RepoUrl));
 
-            card.Controls.Add(MakeLabel(Lang.T("更新日志"), 28, 138, 110, 24, 9.5F, FontStyle.Bold, TextColor, ContentAlignment.MiddleLeft));
-            card.Controls.Add(MakeLink(Lang.T("查看 Releases 发布页"), 140, 136, 416, AppInfo.ReleasesUrl));
+            card.Controls.Add(MakeLabel(Lang.T("百度网盘"), 28, 136, 110, 24, 9.5F, FontStyle.Bold, TextColor, ContentAlignment.MiddleLeft));
+            string baiduText = Lang.F("点击打开百度网盘（提取码：{0}）", AppInfo.BaiduCode);
+            card.Controls.Add(MakeLink(baiduText, 140, 134, 416, AppInfo.BaiduUrl));
 
-            card.Controls.Add(MakeLabel(Lang.T("问题反馈"), 28, 174, 110, 24, 9.5F, FontStyle.Bold, TextColor, ContentAlignment.MiddleLeft));
-            card.Controls.Add(MakeLink(Lang.T("在 GitHub 提交 Issue"), 140, 172, 416, AppInfo.IssuesUrl));
+            card.Controls.Add(MakeLabel(Lang.T("更新日志"), 28, 170, 110, 24, 9.5F, FontStyle.Bold, TextColor, ContentAlignment.MiddleLeft));
+            card.Controls.Add(MakeLink(Lang.T("查看 Releases 发布页"), 140, 168, 416, AppInfo.CurrentReleaseUrl));
+
+            card.Controls.Add(MakeLabel(Lang.T("问题反馈"), 28, 204, 110, 24, 9.5F, FontStyle.Bold, TextColor, ContentAlignment.MiddleLeft));
+            card.Controls.Add(MakeLink(Lang.T("在 GitHub 提交 Issue"), 140, 202, 416, AppInfo.IssuesUrl));
 
             // ---------- 点 Star + 检查更新 ----------
             SoftButton star = new SoftButton();
@@ -349,7 +548,7 @@ namespace MemEditor
             star.DrawBorder = true;
             star.BorderCol = Color.FromArgb(0xCF, 0xDF, 0xFA);
             star.Size = new Size(214, 40);
-            star.Location = new Point(28, 212);
+            star.Location = new Point(28, 242);
             star.Cursor = Cursors.Hand;
             star.TabStop = false;
             star.Click += delegate
@@ -359,7 +558,7 @@ namespace MemEditor
             };
             card.Controls.Add(star);
 
-            Label status = MakeLabel(Lang.T("点「检查更新」查看是否有新版本。"), 256, 212, 300, 40, 8.5F, FontStyle.Regular, SubColor, ContentAlignment.MiddleLeft);
+            Label status = MakeLabel(Lang.T("点「检查更新」查看是否有新版本。"), 256, 242, 300, 40, 8.5F, FontStyle.Regular, SubColor, ContentAlignment.MiddleLeft);
             status.Name = "lblAboutStatus";
             card.Controls.Add(status);
 
@@ -369,7 +568,7 @@ namespace MemEditor
             discBox.Shadow = false;
             discBox.Fill = Color.FromArgb(0xF7, 0xFA, 0xFF);
             discBox.Border = Color.FromArgb(0xE5, 0xED, 0xF9);
-            discBox.Bounds = new Rectangle(24, 268, 532, 92);
+            discBox.Bounds = new Rectangle(24, 298, 532, 92);
             card.Controls.Add(discBox);
 
             Label discTitle = MakeLabel(Lang.T("免责声明"), 14, 8, 480, 20, 8.75F, FontStyle.Bold, TextColor, ContentAlignment.MiddleLeft);
@@ -386,7 +585,7 @@ namespace MemEditor
             close.ForeColor = Color.White;
             close.Radius = 14;
             close.Size = new Size(100, 40);
-            close.Location = new Point(500, 478);
+            close.Location = new Point(500, 508);
             close.DialogResult = DialogResult.Cancel;
             f.Controls.Add(close);
 
@@ -398,7 +597,7 @@ namespace MemEditor
             check.ForeColor = Ui.Text;
             check.Radius = 14;
             check.Size = new Size(112, 40);
-            check.Location = new Point(378, 478);
+            check.Location = new Point(378, 508);
             f.Controls.Add(check);
 
             f.CancelButton = close;

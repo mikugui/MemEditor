@@ -29,6 +29,7 @@ namespace MemEditor
         public string Display;
         public Icon Icon;
         public bool IsRecent;          // 顶部「★ 最近玩过」的快捷项
+        public bool IsCandidate;       // 拖入文件夹后识别出的候选游戏主程序（尚未启动）
         public string ExePath;
         public override string ToString() { return Display; }
     }
@@ -197,6 +198,7 @@ namespace MemEditor
         public MainForm()
         {
             AppSettings.Load();
+            AppInfo.LoadCachedLinks();
             Lang.Set(AppSettings.Language);
             Ui.SetTheme(AppSettings.Theme);
             this.Text = Lang.T("简易内存修改器 · MemEditor");
@@ -984,6 +986,7 @@ namespace MemEditor
         {
             try
             {
+                CloseProcPanel();
                 if (Directory.Exists(path)) { HandleFolderPath(path); return; }
                 if (File.Exists(path))
                 {
@@ -1037,6 +1040,11 @@ namespace MemEditor
 
         private void HandleExePath(string exePath)
         {
+            HandleExePath(exePath, false);
+        }
+
+        private void HandleExePath(string exePath, bool autoDetected)
+        {
             if (!File.Exists(exePath))
             {
                 UiMessageBox.Show(this, Lang.F("找不到这个游戏文件（可能被移动或删除了）：\r\n{0}\r\n\r\n请重新点「选择游戏 exe…」或把新的 exe 拖进来。", exePath), Lang.T("提示"));
@@ -1047,10 +1055,29 @@ namespace MemEditor
 
             if (matches.Count == 0)
             {
-                DialogResult r = UiMessageBox.Show(this,
-                    Lang.F("没有发现正在运行的进程：\r\n{0}\r\n\r\n现在启动它并自动附加吗？", full),
+                string prompt = autoDetected
+                    ? Lang.F("已自动识别到游戏主程序：\r\n{0}\r\n\r\n现在启动它并自动附加吗？", full)
+                    : Lang.F("没有发现正在运行的进程：\r\n{0}\r\n\r\n现在启动它并自动附加吗？", full);
+                DialogResult r = UiMessageBox.Show(this, prompt,
                     Lang.T("启动并附加"), MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                 if (r != DialogResult.Yes) return;
+
+                // 记录启动前这个文件夹里已经在跑的进程，启动后只认新冒出来的进程
+                string folderPrefix = "";
+                try { folderPrefix = Path.GetDirectoryName(full).TrimEnd('\\') + "\\"; } catch { }
+                List<int> oldFolderPids = new List<int>();
+                if (folderPrefix.Length > 1)
+                {
+                    try
+                    {
+                        List<ProcItem> olds = FindProcessesByImage(delegate(string img)
+                        {
+                            return img.StartsWith(folderPrefix, StringComparison.OrdinalIgnoreCase);
+                        });
+                        for (int oi = 0; oi < olds.Count; oi++) oldFolderPids.Add(olds[oi].Pid);
+                    }
+                    catch { }
+                }
 
                 try
                 {
@@ -1064,13 +1091,35 @@ namespace MemEditor
                     return;
                 }
 
+                // 有些游戏由启动器再拉起同目录/子目录里的真正主程序，所以除了精确匹配 exe 路径，
+                // 也接受启动后在同一游戏文件夹里新出现的进程。
+                Func<List<ProcItem>> poll = delegate
+                {
+                    List<ProcItem> m = FindProcessesByImage(delegate(string img) { return SamePath(img, full); });
+                    if (m.Count > 0) return m;
+                    if (folderPrefix.Length <= 1) return m;
+                    List<ProcItem> inside = FindProcessesByImage(delegate(string img)
+                    {
+                        return img.StartsWith(folderPrefix, StringComparison.OrdinalIgnoreCase);
+                    });
+                    List<ProcItem> fresh = new List<ProcItem>();
+                    for (int k = 0; k < inside.Count; k++)
+                    {
+                        bool wasOld = false;
+                        for (int oi = 0; oi < oldFolderPids.Count; oi++)
+                            if (oldFolderPids[oi] == inside[k].Pid) { wasOld = true; break; }
+                        if (!wasOld) fresh.Add(inside[k]);
+                    }
+                    return fresh;
+                };
+
                 UseWaitCursor = true;
                 DateTime deadline = DateTime.Now.AddSeconds(12);
                 while (DateTime.Now < deadline)
                 {
                     Application.DoEvents();
                     Thread.Sleep(150);
-                    matches = FindProcessesByImage(delegate(string img) { return SamePath(img, full); });
+                    matches = poll();
                     if (matches.Count > 0) break;
                 }
                 UseWaitCursor = false;
@@ -1091,6 +1140,13 @@ namespace MemEditor
         private void HandleFolderPath(string folder)
         {
             string fullDir = Path.GetFullPath(folder).TrimEnd('\\');
+            string rootDrive = "";
+            try { rootDrive = Path.GetPathRoot(fullDir); } catch { }
+            if (!string.IsNullOrEmpty(rootDrive) && string.Equals(fullDir, rootDrive.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+            {
+                UiMessageBox.Show(this, Lang.T("请拖入游戏所在的文件夹，不要拖入整个磁盘。"), Lang.T("提示"));
+                return;
+            }
             string prefix = fullDir + "\\";
             List<ProcItem> matches = FindProcessesByImage(delegate(string img)
             {
@@ -1099,9 +1155,30 @@ namespace MemEditor
 
             if (matches.Count == 0)
             {
-                UiMessageBox.Show(this,
-                    Lang.F("这个文件夹下没有发现正在运行的进程：\r\n{0}\r\n\r\n请先启动文件夹里的游戏再拖进来；也可以直接拖入游戏的 exe 文件，我可以帮你启动并附加。", fullDir),
-                    Lang.T("提示"));
+                // 没有正在运行的进程：在文件夹里自动识别可能的主程序
+                List<ProcItem> candidates;
+                UseWaitCursor = true;
+                try
+                {
+                    Application.DoEvents();
+                    candidates = GameExeLocator.FindCandidates(fullDir);
+                }
+                finally { UseWaitCursor = false; }
+
+                if (candidates == null || candidates.Count == 0)
+                {
+                    UiMessageBox.Show(this,
+                        Lang.F("这个文件夹里没有发现正在运行的进程，也没有找到可以启动的游戏程序：\r\n{0}\r\n\r\n请先启动游戏再拖文件夹，或者直接把游戏的 exe 文件拖进来。", fullDir),
+                        Lang.T("提示"));
+                    return;
+                }
+                if (candidates.Count == 1)
+                {
+                    HandleExePath(candidates[0].ExePath, true);
+                    return;
+                }
+                ProcItem pick = PickProcessDialog.Show(this, candidates, Lang.T("选择游戏主程序"), Lang.T("启动并附加"));
+                if (pick != null) HandleExePath(pick.ExePath, true);
                 return;
             }
             if (matches.Count == 1)
@@ -1109,8 +1186,20 @@ namespace MemEditor
                 AttachToPid(matches[0].Pid, matches[0].Display);
                 return;
             }
-            ProcItem pick = PickProcessDialog.Show(this, matches);
-            if (pick != null) AttachToPid(pick.Pid, pick.Display);
+            ProcItem one = PickProcessDialog.Show(this, matches);
+            if (one != null) AttachToPid(one.Pid, one.Display);
+        }
+
+        /// <summary>让某个容器（比如进程选择弹层）及其所有子控件都能接收拖入的 exe / 文件夹</summary>
+        private void EnableFileDrop(Control root)
+        {
+            if (root == null) return;
+            root.AllowDrop = true;
+            root.DragEnter -= MainForm_DragEnter;
+            root.DragEnter += MainForm_DragEnter;
+            root.DragDrop -= MainForm_DragDrop;
+            root.DragDrop += MainForm_DragDrop;
+            for (int i = 0; i < root.Controls.Count; i++) EnableFileDrop(root.Controls[i]);
         }
 
         /// <summary>按 PID 附加：同步下拉框选中项后再走正常附加流程</summary>
@@ -2679,17 +2768,190 @@ namespace MemEditor
         }
     }
 
+    /// <summary>拖入游戏文件夹且没有正在运行的进程时，在文件夹里识别可能的游戏主程序</summary>
+    internal static class GameExeLocator
+    {
+        private static readonly string[] BadTokens = new string[] {
+            "unins", "uninstall", "updater", "update", "crashhandler", "crashreport", "crashpad",
+            "vcredist", "vc_redist", "dxsetup", "dxwebsetup", "dotnet", "oalinst", "ue4prereq", "ueprereq",
+            "prereq", "redist", "setup", "installshield", "install", "repair", "easyanticheat", "eac_",
+            "battleye", "beservice", "steamworks", "notification", "touchup", "python", "node",
+            "electron", "unitycrash", "bugreport", "helper", "register", "patch", "uninstaller",
+            "benchmark", "report"
+        };
+        private static readonly string[] SoftTokens = new string[] {
+            "launcher", "launch", "start", "bootstrap", "config", "settings", "server", "dedicated",
+            "editor", "crash", "diagnostic", "sample"
+        };
+        private static readonly string[] SkipDirs = new string[] {
+            "redist", "_commonredist", "redistributable", "directx", "vcredist", "dotnet", "support",
+            "install", "setup", "tools", "crashreport", "crashhandler", "easyanticheat", "battleye",
+            "steamworks", "webcache", "cache"
+        };
+
+        private sealed class ScoredProc
+        {
+            public ProcItem Item;
+            public int Score;
+        }
+
+        private static string Norm(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (char.IsLetterOrDigit(c)) sb.Append(char.ToLowerInvariant(c));
+            }
+            return sb.ToString();
+        }
+
+        private static bool ContainsAny(string text, string[] tokens)
+        {
+            for (int i = 0; i < tokens.Length; i++)
+                if (text.Contains(tokens[i])) return true;
+            return false;
+        }
+
+        private static bool IsBadName(string stem)
+        {
+            string n = Norm(stem);
+            if (n.Length < 2) return true;
+            if (n == "game" || n == "launcher" || n == "start") return false;
+            return ContainsAny(n, BadTokens);
+        }
+
+        private static bool SharesWordWithFolder(string stem, string folderName)
+        {
+            string ex = Norm(stem);
+            string fo = Norm(folderName);
+            if (ex.Length < 4 || fo.Length < 4) return false;
+            if (ex.Contains(fo) || fo.Contains(ex)) return true;
+            string[] parts = folderName.Split(new char[] { ' ', '-', '_', '.', '(', ')', '[', ']' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string p = Norm(parts[i]);
+                if (p.Length >= 4 && ex.Contains(p)) return true;
+            }
+            return false;
+        }
+
+        public static List<ProcItem> FindCandidates(string folder)
+        {
+            List<ScoredProc> found = new List<ScoredProc>();
+            if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return new List<ProcItem>();
+            string root = Path.GetFullPath(folder).TrimEnd('\\');
+            string rootName = Path.GetFileName(root);
+
+            Stack<KeyValuePair<string, int>> stack = new Stack<KeyValuePair<string, int>>();
+            stack.Push(new KeyValuePair<string, int>(root, 0));
+            int visitedDirs = 0;
+            int examinedExes = 0;
+            while (stack.Count > 0 && visitedDirs < 500 && examinedExes < 200)
+            {
+                KeyValuePair<string, int> cur = stack.Pop();
+                string dir = cur.Key;
+                int depth = cur.Value;
+                visitedDirs++;
+
+                string[] exes;
+                try { exes = Directory.GetFiles(dir, "*.exe"); }
+                catch { exes = new string[0]; }
+                bool hasData = false;
+                try
+                {
+                    string[] sub = Directory.GetDirectories(dir);
+                    for (int i = 0; i < sub.Length; i++)
+                    {
+                        string sn = Path.GetFileName(sub[i]).ToLowerInvariant();
+                        if (sn == "data" || sn == "content") { hasData = true; break; }
+                    }
+                }
+                catch { }
+
+                for (int i = 0; i < exes.Length && examinedExes < 200; i++)
+                {
+                    examinedExes++;
+                    string exe = exes[i];
+                    string fileName = "";
+                    string stem = "";
+                    try { fileName = Path.GetFileName(exe); stem = Path.GetFileNameWithoutExtension(exe); } catch { }
+                    if (IsBadName(stem)) continue;
+
+                    int score = 0;
+                    string lower = fileName.ToLowerInvariant();
+                    string nstem = Norm(stem);
+                    if (nstem == "game" || lower == "game.exe") score += 3;
+                    if (lower.Contains("shipping")) score += 45;
+                    if (dir.ToLowerInvariant().Contains("\\binaries\\win64") || dir.ToLowerInvariant().Contains("\\binaries\\win32")) score += 35;
+                    if (depth == 0) score += 15;
+                    else if (depth == 1) score += 8;
+                    else if (depth >= 3) score -= 12;
+                    if (SharesWordWithFolder(stem, rootName)) score += 30;
+                    if (hasData) score += 12;
+                    if (ContainsAny(nstem, SoftTokens)) score -= 28;
+                    try { if (new FileInfo(exe).Length > 200 * 1024) score += 5; } catch { }
+
+                    // 跳过明显是第三方运行库/更新器所在目录的 exe（已在 BadTokens 里拦掉大部分，这里再保底）
+                    string rel = exe.Substring(root.Length).TrimStart('\\');
+                    if (rel.Length > 86) rel = "…" + rel.Substring(rel.Length - 85);
+
+                    ProcItem it = new ProcItem();
+                    it.Pid = 0;
+                    it.IsCandidate = true;
+                    it.ExePath = exe;
+                    it.Display = rel;
+                    try { it.Icon = Icon.ExtractAssociatedIcon(exe); } catch { it.Icon = null; }
+                    ScoredProc sp = new ScoredProc();
+                    sp.Item = it;
+                    sp.Score = score;
+                    found.Add(sp);
+                }
+
+                if (depth < 3)
+                {
+                    string[] subs;
+                    try { subs = Directory.GetDirectories(dir); }
+                    catch { subs = new string[0]; }
+                    for (int i = 0; i < subs.Length; i++)
+                    {
+                        string nm = "";
+                        try { nm = Path.GetFileName(subs[i]).ToLowerInvariant(); } catch { }
+                        if (string.IsNullOrEmpty(nm) || nm.StartsWith(".") || nm.StartsWith("$")) continue;
+                        if (ContainsAny(nm, SkipDirs)) continue;
+                        stack.Push(new KeyValuePair<string, int>(subs[i], depth + 1));
+                    }
+                }
+            }
+
+            found.Sort(delegate(ScoredProc a, ScoredProc b)
+            {
+                if (a.Score != b.Score) return b.Score.CompareTo(a.Score);
+                return string.Compare(a.Item.Display, b.Item.Display, StringComparison.OrdinalIgnoreCase);
+            });
+            List<ProcItem> result = new List<ProcItem>();
+            for (int i = 0; i < found.Count; i++) result.Add(found[i].Item);
+            return result;
+        }
+    }
+
     /// <summary>一个文件夹下匹配到多个进程时，让用户挑一个的小对话框（带进程图标）</summary>
     internal static class PickProcessDialog
     {
         public static ProcItem Show(IWin32Window owner, List<ProcItem> items)
+        {
+            return Show(owner, items, null, null);
+        }
+
+        public static ProcItem Show(IWin32Window owner, List<ProcItem> items, string title, string okText)
         {
             Color accent = Ui.Accent;
             Color accentDark = Ui.AccentDark;
             Color soft = Ui.Soft;
 
             Form f = new Form();
-            f.Text = Lang.T("选择要附加的进程");
+            f.Text = string.IsNullOrEmpty(title) ? Lang.T("选择要附加的进程") : title;
             f.StartPosition = FormStartPosition.CenterParent;
             f.ClientSize = new Size(560, 330);
             f.MinimumSize = new Size(460, 260);
@@ -2726,7 +2988,7 @@ namespace MemEditor
             bottom.BackColor = Color.White;
 
             Button ok = new Button();
-            ok.Text = Lang.T("附加选中");
+            ok.Text = string.IsNullOrEmpty(okText) ? Lang.T("附加选中") : okText;
             ok.FlatStyle = FlatStyle.Flat;
             ok.FlatAppearance.BorderSize = 0;
             ok.BackColor = accent;

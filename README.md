@@ -8,7 +8,7 @@
 
 ## 下载与运行
 
-1. 百度网盘：<https://pan.baidu.com/s/15Y6jzbNYhfWJleqPcrUHUw?pwd=a4db>（提取码：`a4db`）
+1. 百度网盘：<https://pan.baidu.com/s/1nSBbC6zhqRtfY3cbouL0hg?pwd=7pb1>（提取码：`7pb1`）
 2. GitHub：[Releases](https://github.com/mikugui/MemEditor/releases/latest)
 3. 下载 `MemEditor.exe` 即可，单文件运行；变速组件已内置在 exe 中，首次使用时会自动释放到临时目录，不需要额外 DLL。
 4. 双击 `MemEditor.exe`。首次启动会请求管理员权限，读写其他进程内存需要它，点「是」即可。
@@ -105,7 +105,9 @@
   "version": "8.3",
   "force": false,
   "notes": "更新说明文本",
-  "releaseUrl": "https://github.com/mikugui/MemEditor/releases/latest"
+  "releaseUrl": "https://github.com/mikugui/MemEditor/releases/latest",
+  "baiduUrl": "https://pan.baidu.com/s/1nSBbC6zhqRtfY3cbouL0hg?pwd=7pb1",
+  "baiduCode": "7pb1"
 }
 ```
 
@@ -113,6 +115,8 @@
 - `force`：`false` 为普通提示更新（可点「暂不更新」）；`true` 为强制更新（窗口不可关闭，只保留「打开发布页」和「退出」）。
 - `notes`：更新内容，显示在更新弹窗里。
 - `releaseUrl`：点「打开发布页」时打开的地址；只接受指向本仓库的 GitHub 链接，不填则默认打开 Releases 最新发布页。
+- `baiduUrl` / `baiduCode`：百度网盘下载链接和提取码。软件启动或检查更新时会把它们同步到「分享软件」复制的文案和「关于」页的百度网盘入口，并缓存到本地 `links.ini`；断网时回退到软件内置链接。以后换网盘链接只需改这两个字段，不用重新打包。
+- 注意：`baiduUrl` 只接受 `pan.baidu.com` 域名，`releaseUrl` 只接受本仓库 GitHub 链接，格式不对会忽略并沿用内置 / 上次缓存的链接。
 - 发布新版本时，修改 `update.json` 里的 `version` 和 `notes`（需要强制更新时把 `force` 改为 `true`），旧版客户端下次启动就会收到提示。
 - **注意**：更新模块从 v8.1 开始才有；v8.0 及更早版本无法自动收到提示，需要用户手动下载一次 v8.1 或更新版本。断网或读取失败时软件不会强制锁死，保证离线也能正常使用。
 

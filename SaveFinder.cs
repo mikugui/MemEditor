@@ -27,9 +27,20 @@ namespace MemEditor
         public RootSpec(string p, int d, int w) { Path = p; Depth = d; Weight = w; }
     }
 
+    /// <summary>存档搜索用的名字信息：关键词 + 完整名（用于整名匹配）+ 界面显示名</summary>
+    internal sealed class SaveSearchTerms
+    {
+        public List<string> Keys = new List<string>();
+        public List<string> FullNames = new List<string>();
+        public string DisplayName = "";
+    }
+
     /// <summary>
-    /// 查找游戏存档位置：用 exe 文件名里「有辨识度的词」去常见存档目录里找同名/相近的文件夹，
-    /// 过滤掉 the / off / is 这类小词，排除游戏安装目录本身，再按「像不像存档」打分排序。
+    /// 查找游戏存档位置：综合 exe 文件名、文件属性（ProductName / FileDescription）、
+    /// 有意义的父文件夹名、Steam appmanifest 里的游戏名来提取关键词，
+    /// 解决 game.exe / launcher.exe 这类通用启动名搜不到存档的问题。
+    /// 过滤掉 the / off / is 这类小词和 bin / win64 等通用目录，排除游戏安装目录本身，
+    /// 再按「像不像存档」打分排序。
     /// </summary>
     internal static class SaveFinder
     {
@@ -57,10 +68,21 @@ namespace MemEditor
             "gold", "goty", "beta", "alpha", "demo", "trial", "test", "portable", "repack", "green", "crack",
             "fix", "patch", "mod", "data", "content", "assets", "unity", "unreal", "steam", "windows", "win32",
             "win64", "x64", "x86", "x32", "pc", "mac", "linux", "android", "ios", "mobile", "online", "offline",
-            "single", "multi", "start", "run", "bin", "exe", "dll", "config",
+            "single", "multi", "start", "run", "bin", "exe", "dll", "config", "shipping",
             "save", "saves", "saved", "sav", "savegame", "savegames", "savedata", "storage", "profile", "profiles",
             "settings", "setting", "userdata", "user", "users", "local", "file", "files", "folder", "backup", "backups",
             "record", "records", "temp", "cache", "documents", "document"
+        };
+
+        // 路径里常见的“容器目录”，不是游戏名，不能拿来当关键词
+        private static readonly string[] ContainerNames = new string[] {
+            "steamapps", "common", "binaries", "win64", "win32", "bin", "build", "builds", "release", "debug",
+            "data", "content", "engine", "monobleedingedge", "managed", "plugins", "redist", "redistributable",
+            "redistributables", "support", "tools", "installer", "installers", "unins", "crack", "portable",
+            "repack", "pc", "windows", "win", "programfiles", "programfilesx86", "programdata", "users", "user", "local",
+            "roaming", "locallow", "appdata", "documents", "desktop", "downloads", "steamlibrary", "steam",
+            "gog", "goggames", "epic", "epicgames", "games", "windowsapps", "xboxgames", "packages", "temp", "tmp",
+            "gamefolder", "gamedata"
         };
 
         public static string Normalize(string s)
@@ -124,32 +146,164 @@ namespace MemEditor
             if (cur.Length > 0) outp.Add(cur.ToString());
         }
 
-        public static List<string> BuildKeywords(string exePath, string extra)
+        private static bool IsContainerName(string n)
         {
-            List<string> raw = new List<string>();
-            if (!string.IsNullOrEmpty(extra)) SplitRaw(raw, extra);
-            string baseName = "";
+            for (int i = 0; i < ContainerNames.Length; i++) if (n == ContainerNames[i]) return true;
+            return false;
+        }
+
+        private static bool IsEngineOrShippingName(string whole)
+        {
+            if (string.IsNullOrEmpty(whole)) return false;
+            if (whole.StartsWith("unitygame") || whole.StartsWith("unityengine")) return true;
+            if (whole.StartsWith("unrealengine")) return true;
+            if (whole.EndsWith("win64shipping") || whole.EndsWith("winshipping")) return true;
+            return false;
+        }
+
+        private static void AddUnique(List<string> list, string value)
+        {
+            if (string.IsNullOrEmpty(value)) return;
+            for (int i = 0; i < list.Count; i++)
+                if (string.Equals(list[i], value, StringComparison.OrdinalIgnoreCase)) return;
+            list.Add(value);
+        }
+
+        /// <summary>把一个名字拆成有效关键词，并记录完整名；通用名（game、launcher、bin 等）会被忽略</summary>
+        private static void AddSearchName(SaveSearchTerms terms, string raw)
+        {
+            if (terms == null || string.IsNullOrWhiteSpace(raw)) return;
+            raw = raw.Trim();
+            if (raw.Length == 0) return;
+            string rawLower = raw.ToLowerInvariant();
+            if (rawLower.Contains("crashhandler") || rawLower.Contains("crashreport")
+                || rawLower.Contains("unins") || rawLower.Contains("updater")
+                || rawLower.Contains("vcredist") || rawLower.Contains("dxsetup"))
+                return;
+
+            string whole = Normalize(raw);
+            if (whole.Length < 2) return;
+            bool wholeOk = whole.Length >= 4 && !IsAllDigits(whole) && !IsStopWord(whole)
+                && !IsContainerName(whole) && !IsEngineOrShippingName(whole);
+            if (whole.Length >= 4 && whole[0] == 'v' && IsAllDigits(whole.Substring(1))) wholeOk = false;
+
+            List<string> rawParts = new List<string>();
+            SplitRaw(rawParts, raw);
+            List<string> validParts = new List<string>();
+            for (int i = 0; i < rawParts.Count; i++)
+            {
+                string n = Normalize(rawParts[i]);
+                if (!ValidToken(n)) continue;
+                if (IsContainerName(n)) continue;
+                if (IsEngineOrShippingName(n)) continue;
+                AddUnique(validParts, n);
+            }
+
+            if (!wholeOk && validParts.Count == 0) return;
+
+            if (terms.DisplayName.Length == 0 && raw.Length <= 80) terms.DisplayName = raw;
+            if (wholeOk) AddUnique(terms.FullNames, whole);
+            if (validParts.Count > 0)
+            {
+                for (int i = 0; i < validParts.Count; i++) AddUnique(terms.Keys, validParts[i]);
+            }
+            else if (wholeOk)
+            {
+                AddUnique(terms.Keys, whole);
+            }
+        }
+
+        private static void AddFileMetadataNames(SaveSearchTerms terms, string exePath)
+        {
+            try
+            {
+                FileVersionInfo vi = FileVersionInfo.GetVersionInfo(exePath);
+                AddSearchName(terms, vi.ProductName);
+                AddSearchName(terms, vi.FileDescription);
+            }
+            catch { }
+        }
+
+        private static void AddFolderSearchNames(SaveSearchTerms terms, string exeDir)
+        {
+            if (string.IsNullOrEmpty(exeDir)) return;
+            string userProfile = "";
+            try { userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd('\\'); } catch { }
+            string cur = exeDir.TrimEnd('\\');
+            int added = 0;
+            for (int depth = 0; depth < 7 && !string.IsNullOrEmpty(cur); depth++)
+            {
+                if (userProfile.Length > 0 && string.Equals(cur, userProfile, StringComparison.OrdinalIgnoreCase)) break;
+                string parent = "";
+                try { parent = Path.GetDirectoryName(cur); } catch { break; }
+                string name = "";
+                try { name = Path.GetFileName(cur); } catch { }
+                if (!string.IsNullOrEmpty(name))
+                {
+                    string norm = Normalize(name);
+                    int digits = 0;
+                    for (int k = 0; k < norm.Length; k++) if (norm[k] >= '0' && norm[k] <= '9') digits++;
+                    // 跳过临时目录 / GUID 这类随机名，以及太长或全是通用词的目录
+                    if (norm.Length >= 4 && norm.Length <= 36 && digits < 8 && !IsAllDigits(norm) && !IsStopWord(norm)
+                        && !IsContainerName(norm) && !IsEngineOrShippingName(norm) && !IsSkipped(name))
+                    {
+                        AddSearchName(terms, name);
+                        if (terms.DisplayName.Length == 0 || terms.DisplayName.ToLowerInvariant().Contains("shipping")
+                            || terms.DisplayName.ToLowerInvariant().Contains("win64"))
+                            terms.DisplayName = name;
+                        added++;
+                        if (added >= 3) break;
+                    }
+                }
+                if (string.IsNullOrEmpty(parent) || string.Equals(parent.TrimEnd('\\'), cur, StringComparison.OrdinalIgnoreCase)) break;
+                cur = parent.TrimEnd('\\');
+                // 到达盘符根目录就停
+                string root = "";
+                try { root = Path.GetPathRoot(cur); } catch { }
+                if (root.Length > 0 && string.Equals(root.TrimEnd('\\'), cur, StringComparison.OrdinalIgnoreCase)) break;
+            }
+        }
+
+        /// <summary>综合多个来源生成搜索名，解决 game.exe 这类通用名没有关键词的问题</summary>
+        public static SaveSearchTerms BuildSearchTerms(string exePath, string extra)
+        {
+            SaveSearchTerms terms = new SaveSearchTerms();
+            if (!string.IsNullOrEmpty(extra)) AddSearchName(terms, extra);
+
+            string stem = "";
+            string exeDir = "";
             if (!string.IsNullOrEmpty(exePath))
             {
-                try { baseName = Path.GetFileNameWithoutExtension(exePath); } catch { }
-                SplitRaw(raw, baseName);
+                try { stem = Path.GetFileNameWithoutExtension(exePath); } catch { }
+                try { exeDir = Path.GetDirectoryName(exePath); } catch { }
+                AddSearchName(terms, stem);
+                AddFileMetadataNames(terms, exePath);
+                AddFolderSearchNames(terms, exeDir);
+                try
+                {
+                    string steamPath = GetSteamPath();
+                    if (!string.IsNullOrEmpty(steamPath))
+                    {
+                        string steamName;
+                        FindSteamAppData(exePath, steamPath, out steamName);
+                        AddSearchName(terms, steamName);
+                    }
+                }
+                catch { }
             }
-            List<string> keys = new List<string>();
-            for (int i = 0; i < raw.Count; i++)
-            {
-                string n = Normalize(raw[i]);
-                if (!ValidToken(n)) continue;
-                bool dup = false;
-                for (int j = 0; j < keys.Count; j++) if (string.Equals(keys[j], n, StringComparison.OrdinalIgnoreCase)) dup = true;
-                if (!dup) keys.Add(n);
-            }
-            // 全是小词/太短（例如 game.exe、a.exe）：退回用完整文件名整体匹配
-            if (keys.Count == 0)
-            {
-                string whole = Normalize(baseName);
-                if (whole.Length >= 4 && !IsStopWord(whole)) keys.Add(whole);
-            }
-            return keys;
+            return terms;
+        }
+
+        public static List<string> BuildKeywords(string exePath, string extra)
+        {
+            return BuildSearchTerms(exePath, extra).Keys;
+        }
+
+        /// <summary>界面标题用：猜一个更像游戏名的名字（exe 名普通时改用产品名 / 文件夹名 / Steam 名称）</summary>
+        public static string GuessGameName(string exePath)
+        {
+            try { return BuildSearchTerms(exePath, "").DisplayName; }
+            catch { return ""; }
         }
 
         private static bool IsSkipped(string dirName)
@@ -166,15 +320,20 @@ namespace MemEditor
         ///  2) 目录名拆成词后，每个有意义的词都能对上游戏名里的词（允许前缀/后缀，如 HadesSave、Save_Hades），
         ///     像 princess-knight-steam 这种只碰到一个词的不算，避免把无关文件夹混进来。
         /// </summary>
-        private static int MatchScore(string dirName, List<string> keys, string coreNorm)
+        private static int MatchScore(string dirName, List<string> keys, List<string> cores)
         {
             string n = Normalize(dirName);
             if (n.Length < 4 || keys.Count == 0) return 0;
             bool phrase = false;
-            if (coreNorm.Length >= 5)
+            if (cores != null)
             {
-                if (n.Contains(coreNorm)) phrase = true;
-                else if (coreNorm.Contains(n) && n.Length >= coreNorm.Length * 0.55) phrase = true;
+                for (int c = 0; c < cores.Count && !phrase; c++)
+                {
+                    string coreNorm = cores[c];
+                    if (coreNorm.Length < 5) continue;
+                    if (n.Contains(coreNorm)) phrase = true;
+                    else if (coreNorm.Contains(n) && n.Length >= coreNorm.Length * 0.55) phrase = true;
+                }
             }
             List<string> raw = new List<string>();
             SplitRaw(raw, dirName);
@@ -227,7 +386,7 @@ namespace MemEditor
             public int Score;
         }
 
-        private static List<TempHit> ScanRoot(RootSpec root, List<string> keys, string coreNorm, int[] inspected, Action<int, string> progress, Func<bool> cancelled)
+        private static List<TempHit> ScanRoot(RootSpec root, List<string> keys, List<string> cores, int[] inspected, Action<int, string> progress, Func<bool> cancelled)
         {
             List<TempHit> found = new List<TempHit>();
             if (!Directory.Exists(root.Path)) return found;
@@ -249,7 +408,7 @@ namespace MemEditor
                     string nm;
                     try { nm = Path.GetFileName(d); } catch { continue; }
                     if (nm.Length == 0 || IsSkipped(nm)) continue;
-                    int ms = MatchScore(nm, keys, coreNorm);
+                    int ms = MatchScore(nm, keys, cores);
                     if (ms > 0)
                     {
                         TempHit th = new TempHit();
@@ -309,13 +468,10 @@ namespace MemEditor
             MarkSlot5.Touch();
             List<SaveHit> hits = new List<SaveHit>();
             Dictionary<string, SaveHit> seen = new Dictionary<string, SaveHit>(StringComparer.OrdinalIgnoreCase);
-            List<string> keys = BuildKeywords(exePath, extra);
+            SaveSearchTerms terms = BuildSearchTerms(exePath, extra);
+            List<string> keys = terms.Keys;
             if (keys.Count == 0) return hits;
-            string coreNorm = "";
-            if (!string.IsNullOrEmpty(exePath))
-            {
-                try { coreNorm = Normalize(Path.GetFileNameWithoutExtension(exePath)); } catch { }
-            }
+            List<string> cores = terms.FullNames;
 
             int[] inspected = new int[1];
             List<RootSpec> roots = GetRoots();
@@ -327,7 +483,7 @@ namespace MemEditor
                 int slot = r;
                 Thread th = new Thread(delegate()
                 {
-                    try { perRoot[slot] = ScanRoot(rs, keys, coreNorm, inspected, progress, cancelled); }
+                    try { perRoot[slot] = ScanRoot(rs, keys, cores, inspected, progress, cancelled); }
                     catch { }
                 });
                 th.IsBackground = true;
@@ -350,7 +506,8 @@ namespace MemEditor
                 string steamPath = GetSteamPath();
                 if (!string.IsNullOrEmpty(steamPath))
                 {
-                    string appId = FindSteamAppId(exePath, steamPath);
+                    string steamName;
+                    string appId = FindSteamAppData(exePath, steamPath, out steamName);
                     if (!string.IsNullOrEmpty(appId))
                     {
                         string ud = Path.Combine(steamPath, "userdata");
@@ -444,8 +601,9 @@ namespace MemEditor
             return libs;
         }
 
-        private static string FindSteamAppId(string exePath, string steamPath)
+        private static string FindSteamAppData(string exePath, string steamPath, out string gameName)
         {
+            gameName = null;
             if (string.IsNullOrEmpty(exePath)) return null;
             try
             {
@@ -472,7 +630,11 @@ namespace MemEditor
                         {
                             string fn = Path.GetFileNameWithoutExtension(acfs[a]);
                             string digits = fn.Replace("appmanifest_", "");
-                            if (digits.Length > 0) return digits;
+                            if (digits.Length > 0)
+                            {
+                                gameName = ExtractVdfValue(txt, "name", 0);
+                                return digits;
+                            }
                         }
                     }
                 }
@@ -663,12 +825,15 @@ namespace MemEditor
             f.Controls.Add(btnOpen);
             SoftButton btnFind = MakeBtn(Lang.T("重新找一次"), SoftBtn, SoftHover, TextColor, 192, 526, 150, 40, 10F, false);
             f.Controls.Add(btnFind);
+            SoftButton btnManual = MakeBtn(Lang.T("手动输入游戏名"), SoftBtn, SoftHover, TextColor, 354, 526, 168, 40, 10F, false);
+            f.Controls.Add(btnManual);
             SoftButton btnClose = MakeBtn(Lang.T("关闭"), SoftBtn, SoftHover, TextColor, 610, 526, 110, 40, 10F, false);
             btnClose.DialogResult = DialogResult.Cancel;
             f.Controls.Add(btnClose);
             f.CancelButton = btnClose;
 
             string exePath = defaultExePath ?? "";
+            string manualName = "";
             bool searching = false;
             bool cancelled = false;
 
@@ -678,12 +843,20 @@ namespace MemEditor
                 btnOpen.Enabled = !searching && has;
                 btnOpen.BackColor = btnOpen.Enabled ? Accent : Ui.DisabledBtn;
                 btnFind.Enabled = !searching;
+                btnManual.Enabled = !searching;
             };
 
             Action setTitleForExe = delegate
             {
-                string name = "";
-                try { if (!string.IsNullOrEmpty(exePath)) name = Path.GetFileNameWithoutExtension(exePath); } catch { }
+                string name = manualName;
+                if (string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(exePath))
+                {
+                    try { name = SaveFinder.GuessGameName(exePath); } catch { }
+                    if (string.IsNullOrEmpty(name))
+                    {
+                        try { name = Path.GetFileNameWithoutExtension(exePath); } catch { }
+                    }
+                }
                 if (name.Length > 30) name = name.Substring(0, 29) + "…";
                 header.Title = name.Length > 0 ? Lang.F("为《{0}》找存档", name) : Lang.T("找游戏存档");
                 header.Invalidate();
@@ -696,29 +869,34 @@ namespace MemEditor
             doSearch = delegate
             {
                 if (searching) return;
-                if (string.IsNullOrEmpty(exePath))
+                if (string.IsNullOrEmpty(exePath) && string.IsNullOrWhiteSpace(manualName))
                 {
                     if (pickExe != null) pickExe();
                     return;
                 }
-                List<string> keys = SaveFinder.BuildKeywords(exePath, "");
-                if (keys.Count == 0)
+                SaveSearchTerms terms = SaveFinder.BuildSearchTerms(exePath, manualName);
+                if (terms.Keys.Count == 0)
                 {
                     lv.Items.Clear();
                     searching = false;
-                    setStatus(Lang.T("这个游戏程序的名字太短或太普通，没法按名字自动找。\r\n小提示：先进游戏存一次档，再点「重新找一次」试试。"), Orange);
+                    setStatus(Lang.T("名字太普通，自动猜不到游戏名。\r\n请点下面「手动输入游戏名」，输入游戏名后再找。"), Orange);
                     refreshButtons();
                     return;
                 }
+                string shownName = terms.DisplayName ?? "";
+                if (shownName.Length > 30) shownName = shownName.Substring(0, 29) + "…";
                 searching = true;
                 cancelled = false;
                 lv.Items.Clear();
-                setStatus(Lang.T("正在找，请稍等几秒…"), SubText);
+                setStatus(shownName.Length > 0
+                    ? Lang.F("正在按《{0}》查找，请稍等几秒…", shownName)
+                    : Lang.T("正在找，请稍等几秒…"), SubText);
                 refreshButtons();
                 string exeArg = exePath;
+                string extraArg = manualName;
                 Thread t = new Thread(delegate()
                 {
-                    List<SaveHit> hits = SaveFinder.Find(exeArg, "", delegate(int n, string cur) { }, delegate { return cancelled; });
+                    List<SaveHit> hits = SaveFinder.Find(exeArg, extraArg, delegate(int n, string cur) { }, delegate { return cancelled; });
                     try
                     {
                         if (!f.IsHandleCreated || f.IsDisposed) return;
@@ -765,16 +943,34 @@ namespace MemEditor
                     if (dlg.ShowDialog(f) == DialogResult.OK)
                     {
                         exePath = dlg.FileName;
+                        manualName = "";
                         setTitleForExe();
                         doSearch();
                     }
                 }
             };
 
+            btnManual.Click += delegate
+            {
+                string curName = manualName;
+                if (string.IsNullOrEmpty(curName) && !string.IsNullOrEmpty(exePath))
+                {
+                    try { curName = SaveFinder.GuessGameName(exePath); } catch { }
+                }
+                string input = InputDialog.Show(f,
+                    Lang.T("手动输入游戏名"),
+                    Lang.T("输入游戏名（例如 Hollow Knight），会按这个名字重新找存档。"),
+                    curName ?? "", 60, false);
+                if (string.IsNullOrEmpty(input)) return;
+                manualName = input.Trim();
+                setTitleForExe();
+                doSearch();
+            };
+
             lv.SelectedIndexChanged += delegate { refreshButtons(); };
             btnFind.Click += delegate
             {
-                if (string.IsNullOrEmpty(exePath)) pickExe();
+                if (string.IsNullOrEmpty(exePath) && string.IsNullOrWhiteSpace(manualName)) pickExe();
                 else doSearch();
             };
             btnOpen.Click += delegate
@@ -802,7 +998,7 @@ namespace MemEditor
                 }
                 else
                 {
-                    setStatus(Lang.T("还没选定游戏：请点下面「选择游戏程序」，选游戏的 exe 文件，选完会自动开始找。"), TextColor);
+                    setStatus(Lang.T("还没选定游戏：点「选择游戏程序」选 exe，或点「手动输入游戏名」直接找。"), TextColor);
                     btnFind.Text = Lang.T("选择游戏程序");
                     refreshButtons();
                 }
