@@ -1,7 +1,7 @@
 {
-  "version": "8.3",
+  "version": "8.4",
   "force": false,
-  "notes": "v8.3 更新内容：\n· 设置里新增「主题」：可选浅色 / 深色，确定后立即生效并记住选择，默认浅色\n· 主界面和所有弹窗（设置、关于、找存档、已改数据、提示框等）统一适配深色主题\n· 深色采用深灰黑 + 橙色 / 亮蓝点缀\n· 保留 v8.2 的分享软件按钮与二次元图标\n· 优化若干细节与稳定性",
+  "notes": "v8.4 更新内容：\n· 拖入游戏文件夹时自动识别主程序：正在运行则直接附加，未运行则识别候选 exe 并询问启动\n· 找存档不再只依赖 exe 名：game.exe 等通用名也能通过文件夹名、产品信息、Steam 名称查找，并新增「手动输入游戏名」\n· 百度网盘链接和 GitHub 链接改为从 update.json 联网同步，断网时回退到内置链接\n· 关于页新增百度网盘下载入口，分享软件复制的链接同步更新\n· 优化若干细节与稳定性",
   "releaseUrl": "https://github.com/mikugui/MemEditor/releases/latest",
   "baiduUrl": "https://pan.baidu.com/s/1nSBbC6zhqRtfY3cbouL0hg?pwd=7pb1",
   "baiduCode": "7pb1"

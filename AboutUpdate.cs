@@ -15,7 +15,7 @@ namespace MemEditor
     /// <summary>软件版本与公开地址（集中放这里，关于页与更新检查共用）</summary>
     public static class AppInfo
     {
-        public const string Version = "8.3";
+        public const string Version = "8.4";
         public const string GitHubUser = "mikugui";
         public const string RepoName = "MemEditor";
         public const string RepoUrl = "https://github.com/mikugui/MemEditor";
